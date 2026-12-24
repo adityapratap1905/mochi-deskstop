@@ -1,6 +1,7 @@
 node_modules/
 out/
 release/
+assets/animations/mixamo/*.fbx
 dist/
 *.log
 .DS_Store

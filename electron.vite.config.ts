@@ -24,7 +24,9 @@ export default defineConfig({
     }
   },
   renderer: {
+    publicDir: resolve(__dirname, 'assets/animations'),
     resolve: {
+      dedupe: ['react', 'react-dom', 'three'],
       alias: {
         '@': resolve(__dirname, 'src/renderer/src')
       }
