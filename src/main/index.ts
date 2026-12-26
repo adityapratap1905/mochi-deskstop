@@ -18,7 +18,6 @@ let shouldQuit = false
 let quietMode = false
 let behaviourSettings = defaultBehaviourSettings
 let lastCharacterPosition: { x: number; y: number } | null = null
-let lastHitRegionSignature = ''
 let brain: CognitiveRuntime | null = null
 let brainDashboard: BrowserWindow | null = null
 let quickChatWindow: BrowserWindow | null = null
@@ -84,13 +83,6 @@ function applyCharacterHitRegion(region: HitRegion): void {
   const y = Math.floor(Math.max(0, Math.min(bounds.height - 1, region.y)))
   const width = Math.max(1, Math.min(bounds.width - x, Math.ceil(region.width)))
   const height = Math.max(1, Math.min(bounds.height - y, Math.ceil(region.height)))
-  if (process.env.ELECTRON_RENDERER_URL) {
-    const signature = `${x},${y},${width},${height}`
-    if (signature !== lastHitRegionSignature) {
-      lastHitRegionSignature = signature
-      console.log('[Mochi hit region]', signature, 'desktop', `${bounds.width}x${bounds.height}`)
-    }
-  }
   companionWindow.setShape([{ x, y, width, height }])
 }
 

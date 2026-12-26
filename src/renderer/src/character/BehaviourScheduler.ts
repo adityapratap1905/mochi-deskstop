@@ -45,7 +45,7 @@ export class BehaviourScheduler {
     if (snapshot.settled && snapshot.to === 'IDLE') {
       this.timeUntilActivity -= delta
       if (this.timeUntilActivity <= 0) {
-        const candidates = IDLE_ACTIVITIES.filter((activity) => !(activity === 'WALKING' && this.previousActivity === 'WALKING'))
+        const candidates = IDLE_ACTIVITIES.filter((activity) => activity !== this.previousActivity)
         const next = candidates[Math.floor(Math.random() * candidates.length)]
         this.previousActivity = next
         this.timeUntilActivity = this.nextActivityDelay(settings.idleActivityFrequencySeconds)

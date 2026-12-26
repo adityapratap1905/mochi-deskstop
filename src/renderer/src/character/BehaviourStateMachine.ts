@@ -21,11 +21,11 @@ const STATE_DURATIONS: Partial<Record<BehaviourState, number>> = {
   ANNOYED: 3.2,
   SLEEPY: 6,
   SLEEPING: 18,
-  WAVING: 2.8,
+  WAVING: 4.9,
   SITTING: 8,
-  JUMPING: 1.6,
-  GREETING: 2.8,
-  EXCITED: 3.8
+  JUMPING: 2.1,
+  GREETING: 4.9,
+  EXCITED: 6.8
 }
 
 export class BehaviourStateMachine {

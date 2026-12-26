@@ -24,6 +24,7 @@ export function VRMCharacter({ vrm, config, interaction, getSpeechElement, getCh
   const fittedCenter = useRef(new Vector3(0, config.referenceHeight * config.scale * 0.5, 0))
   const screenPosition = useRef<Point | null>(null)
   const walkTarget = useRef<Point | null>(null)
+  const walkVelocity = useRef(0)
   const cursorPosition = useRef<Point | null>(null)
   const headRest = useRef<Quaternion | null>(null)
   const previousState = useRef('IDLE')
@@ -194,20 +195,26 @@ export function VRMCharacter({ vrm, config, interaction, getSpeechElement, getCh
 
     if (!drag.current.active && snapshot.to === 'WALKING' && previousState.current !== 'WALKING') {
       walkTarget.current = chooseWalkTarget(position, zoom)
+      walkVelocity.current = 0
     }
     if (drag.current.active) {
       walkTarget.current = null
+      walkVelocity.current = 0
     } else if (snapshot.to === 'WALKING' && walkTarget.current) {
       const dx = walkTarget.current.x - position.x
       const dy = walkTarget.current.y - position.y
       const distance = Math.hypot(dx, dy)
       const cycleDuration = animationManager.getClipDuration('walk')
-      const walkSpeed = calculateWalkSpeed(fittedSize.current.y * zoom, cycleDuration)
-      const step = walkSpeed * safeDelta
+      const cruiseSpeed = calculateWalkSpeed(fittedSize.current.y * zoom, cycleDuration)
+      const brakingDistance = Math.max(90, fittedSize.current.y * zoom * 0.28)
+      const targetSpeed = cruiseSpeed * Math.min(1, distance / brakingDistance)
+      walkVelocity.current += (targetSpeed - walkVelocity.current) * (1 - Math.exp(-4.5 * safeDelta))
+      const step = walkVelocity.current * safeDelta
       if (distance <= step) {
         position.x = walkTarget.current.x
         position.y = walkTarget.current.y
         walkTarget.current = null
+        walkVelocity.current = 0
         interaction.onWalkCompleted()
       } else {
         position.x += dx / distance * step
@@ -215,6 +222,7 @@ export function VRMCharacter({ vrm, config, interaction, getSpeechElement, getCh
       }
     } else if (previousState.current === 'WALKING' && snapshot.to !== 'WALKING') {
       walkTarget.current = null
+      walkVelocity.current = 0
       void window.mochi.setCharacterPosition(position)
     }
 
