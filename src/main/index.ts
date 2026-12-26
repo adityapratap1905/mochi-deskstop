@@ -1,15 +1,28 @@
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, Tray, screen } from 'electron'
+import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeImage, session, Tray, screen } from 'electron'
 import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { defaultBehaviourSettings, normaliseBehaviourSettings, type BehaviourSettings, type CharacterAction } from '../shared/behaviourSettings'
 import type { CharacterHitRegion, DesktopLayout, DesktopPoint } from '../shared/desktop'
+import { z } from 'zod'
+import dotenv from 'dotenv'
+import { CognitiveRuntime } from './cognitive/CognitiveRuntime'
+import { CognitiveStore } from './cognitive/CognitiveStore'
+import { defaultBrainSettings } from './cognitive/types'
 
 let companionWindow: BrowserWindow | null = null
 let tray: Tray | null = null
 let positionSaveTimer: NodeJS.Timeout | null = null
+let pointerPollTimer: NodeJS.Timeout | null = null
+let shouldQuit = false
 let quietMode = false
 let behaviourSettings = defaultBehaviourSettings
 let lastCharacterPosition: { x: number; y: number } | null = null
+let lastHitRegionSignature = ''
+let brain: CognitiveRuntime | null = null
+let brainDashboard: BrowserWindow | null = null
+let quickChatWindow: BrowserWindow | null = null
+const brainSettingsUpdateSchema = z.object({ autonomyLevel: z.enum(['HIGH', 'MEDIUM', 'LOW']).optional(), backgroundIntervalSeconds: z.number().int().min(30).max(3600).optional(), minimumAutonomousCooldownMinutes: z.number().int().min(0).max(1440).optional(), maxUnsolicitedPerDay: z.number().int().min(0).max(3).optional(), dnd: z.boolean().optional(), quietHoursStart: z.number().int().min(0).max(23).optional(), quietHoursEnd: z.number().int().min(0).max(23).optional(), maxActiveGoals: z.number().int().min(1).max(20).optional(), localModel: z.string().min(1).max(100).optional(), localEndpoint: z.string().url().refine((value) => new URL(value).hostname === '127.0.0.1' || new URL(value).hostname === 'localhost', 'Local provider must use loopback.').optional(), geminiEnabled: z.boolean().optional() }).strict()
 
 type CharacterPosition = DesktopPoint
 type HitRegion = CharacterHitRegion
@@ -71,6 +84,13 @@ function applyCharacterHitRegion(region: HitRegion): void {
   const y = Math.floor(Math.max(0, Math.min(bounds.height - 1, region.y)))
   const width = Math.max(1, Math.min(bounds.width - x, Math.ceil(region.width)))
   const height = Math.max(1, Math.min(bounds.height - y, Math.ceil(region.height)))
+  if (process.env.ELECTRON_RENDERER_URL) {
+    const signature = `${x},${y},${width},${height}`
+    if (signature !== lastHitRegionSignature) {
+      lastHitRegionSignature = signature
+      console.log('[Mochi hit region]', signature, 'desktop', `${bounds.width}x${bounds.height}`)
+    }
+  }
   companionWindow.setShape([{ x, y, width, height }])
 }
 
@@ -112,6 +132,7 @@ function createCompanionWindow(): void {
       sandbox: true
     }
   })
+  companionWindow.on('close', (event) => { if (!shouldQuit) event.preventDefault() })
 
   companionWindow.setShape([{ x: 0, y: 0, width: 1, height: 1 }])
   companionWindow.setAlwaysOnTop(true, 'floating')
@@ -140,8 +161,36 @@ function createCompanionWindow(): void {
   })
 }
 
+function createBrainDashboard(): void {
+  if (brainDashboard && !brainDashboard.isDestroyed()) { brainDashboard.show(); brainDashboard.focus(); void brain?.snapshot().then((snapshot) => brainDashboard?.webContents.send('mochi:brain:snapshot', snapshot)); return }
+  brainDashboard = new BrowserWindow({ width: 960, height: 740, minWidth: 760, minHeight: 560, title: 'Mochi Cognitive Dashboard', backgroundColor: '#10111a', autoHideMenuBar: true, webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true, nodeIntegration: false, sandbox: true } })
+  if (process.env.ELECTRON_RENDERER_URL) { const url = new URL(process.env.ELECTRON_RENDERER_URL); url.searchParams.set('view', 'cognitive'); void brainDashboard.loadURL(url.toString()) }
+  else void brainDashboard.loadFile(join(__dirname, '../renderer/index.html'), { query: { view: 'cognitive' } })
+  brainDashboard.on('closed', () => { brainDashboard = null })
+  brainDashboard.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  brainDashboard.webContents.on('will-navigate', (event, url) => { const allowed = process.env.ELECTRON_RENDERER_URL; if (allowed && url.startsWith(allowed)) return; event.preventDefault() })
+}
+
+function createQuickChat(): void {
+  if (quickChatWindow && !quickChatWindow.isDestroyed()) { quickChatWindow.show(); quickChatWindow.focus(); return }
+  const point = screen.getCursorScreenPoint()
+  const display = screen.getDisplayNearestPoint(point)
+  const width = 440
+  const height = 230
+  const x = Math.max(display.workArea.x, display.workArea.x + display.workArea.width - width - 18)
+  const y = Math.max(display.workArea.y, display.workArea.y + display.workArea.height - height - 18)
+  quickChatWindow = new BrowserWindow({ x, y, width, height, minWidth: 360, minHeight: 210, resizable: true, title: 'Chat with Mochi', backgroundColor: '#11121a', autoHideMenuBar: true, show: false, alwaysOnTop: true, webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true, nodeIntegration: false, sandbox: true } })
+  if (process.env.ELECTRON_RENDERER_URL) { const url = new URL(process.env.ELECTRON_RENDERER_URL); url.searchParams.set('view', 'chat'); void quickChatWindow.loadURL(url.toString()) }
+  else void quickChatWindow.loadFile(join(__dirname, '../renderer/index.html'), { query: { view: 'chat' } })
+  quickChatWindow.once('ready-to-show', () => { quickChatWindow?.show(); quickChatWindow?.focus() })
+  quickChatWindow.on('closed', () => { quickChatWindow = null })
+  quickChatWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  quickChatWindow.webContents.on('will-navigate', (event, url) => { const allowed = process.env.ELECTRON_RENDERER_URL; if (allowed && url.startsWith(allowed)) return; event.preventDefault() })
+}
+
 function updateBehaviourSettings(update: Partial<BehaviourSettings>): void {
   behaviourSettings = normaliseBehaviourSettings({ ...behaviourSettings, ...update })
+  void brain?.configure({ dnd: behaviourSettings.doNotDisturb, autonomyLevel: behaviourSettings.autonomousEnabled ? 'HIGH' : 'LOW' })
   saveBehaviourSettings()
   createTray()
 }
@@ -171,7 +220,8 @@ function createTray(): void {
         companionWindow?.focus()
       }
     },
-    { label: 'Hide Mochi', click: () => companionWindow?.hide() },
+    { label: 'Chat with Mochi…  (Ctrl+Shift+M)', click: createQuickChat },
+    { label: 'Cognitive dashboard', click: createBrainDashboard },
     {
       label: 'Character actions',
       submenu: [
@@ -180,6 +230,7 @@ function createTray(): void {
         { label: 'Look around', click: () => requestCharacterAction('LOOKING_AROUND') },
         { label: 'Sit', click: () => requestCharacterAction('SITTING') },
         { label: 'Dance', click: () => requestCharacterAction('HAPPY') },
+        { label: 'Get excited', click: () => requestCharacterAction('EXCITED') },
         { label: 'Jump', click: () => requestCharacterAction('JUMPING') },
         { label: 'Greet', click: () => requestCharacterAction('GREETING') }
       ]
@@ -220,11 +271,56 @@ ipcMain.handle('mochi:set-character-hit-region', (_event, region: HitRegion) => 
   return true
 })
 
+ipcMain.handle('mochi:brain:snapshot', async () => { if (!brain) throw new Error('Cognitive runtime is not ready.'); return brain.snapshot() })
+ipcMain.handle('mochi:brain:message', async (_event, value: unknown) => { if (!brain) throw new Error('Cognitive runtime is not ready.'); const text = z.string().trim().min(1).max(2000).parse(value); return brain.sendMessage(text) })
+ipcMain.handle('mochi:brain:configure', async (_event, value: unknown) => {
+  if (!brain) throw new Error('Cognitive runtime is not ready.')
+  const settings = brainSettingsUpdateSchema.parse(value)
+  await brain.configure(settings)
+  const behaviourUpdate: Partial<BehaviourSettings> = {}
+  if (settings.autonomyLevel) behaviourUpdate.autonomousEnabled = settings.autonomyLevel !== 'LOW'
+  if (settings.dnd !== undefined) behaviourUpdate.doNotDisturb = settings.dnd
+  if (Object.keys(behaviourUpdate).length) { behaviourSettings = normaliseBehaviourSettings({ ...behaviourSettings, ...behaviourUpdate }); saveBehaviourSettings(); createTray() }
+})
+ipcMain.handle('mochi:brain:memory:create', async (_event, value: unknown) => { if (!brain) throw new Error('Cognitive runtime is not ready.'); const input = z.object({ category: z.enum(['EPISODIC', 'SEMANTIC']), content: z.string().trim().min(1).max(1000), tags: z.array(z.string().max(32)).max(8).optional() }).strict().parse(value); await brain.createMemory(input) })
+ipcMain.handle('mochi:brain:memory:delete', async (_event, value: unknown) => { if (!brain) throw new Error('Cognitive runtime is not ready.'); const id = z.string().uuid().parse(value); await brain.deleteMemory(id) })
+ipcMain.handle('mochi:brain:goal:complete', async (_event, id: unknown, status: unknown) => { if (!brain) throw new Error('Cognitive runtime is not ready.'); await brain.completeGoal(z.string().uuid().parse(id), z.enum(['COMPLETED', 'CANCELLED', 'FAILED']).parse(status)) })
+ipcMain.handle('mochi:brain:mock', async (_event, value: unknown) => { if (!brain) throw new Error('Cognitive runtime is not ready.'); await brain.setMockEnabled(z.boolean().parse(value)) })
+ipcMain.handle('mochi:brain:event', async (_event, value: unknown) => { if (!brain) throw new Error('Cognitive runtime is not ready.'); const type = z.enum(['USER_INTERACTION', 'CHARACTER_CLICKED', 'CHARACTER_DRAGGED']).parse(value); await brain.handleEvent({ id: randomUUID(), type, at: Date.now(), payload: {} }) })
+ipcMain.handle('mochi:brain:cycle', async () => { if (!brain) throw new Error('Cognitive runtime is not ready.'); return brain.handleEvent({ id: randomUUID(), type: 'AUTONOMOUS_CYCLE_DUE', at: Date.now(), payload: {} }) })
+ipcMain.handle('mochi:brain:close', () => brainDashboard?.close())
+ipcMain.handle('mochi:chat:close', () => quickChatWindow?.close())
+
 app.whenReady().then(() => {
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    const url = details.requestingUrl || webContents.getURL()
+    const isLocalApp = url.startsWith('file://') || (() => { try { const parsed = new URL(url); return parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') } catch { return false } })()
+    const mediaTypes = permission === 'media' ? (details as Electron.MediaAccessPermissionRequest).mediaTypes : undefined
+    const audioOnly = mediaTypes?.length === 1 && mediaTypes[0] === 'audio'
+    callback(isLocalApp && audioOnly)
+  })
   loadBehaviourSettings()
+  // Keep the existing character activity controls and the cognitive scheduler on one preference source.
   lastCharacterPosition = readCharacterPosition()
   createCompanionWindow()
   createTray()
+  globalShortcut.register('Control+Shift+M', createQuickChat)
+  let lastPointer = ''
+  pointerPollTimer = setInterval(() => {
+    if (!companionWindow || companionWindow.isDestroyed() || companionWindow.isMinimized()) return
+    const cursor = screen.getCursorScreenPoint()
+    const bounds = companionWindow.getBounds()
+    const point = { x: cursor.x - bounds.x, y: cursor.y - bounds.y }
+    const current = `${point.x},${point.y}`
+    if (current === lastPointer) return
+    lastPointer = current
+    companionWindow.webContents.send('mochi:pointer-position', point)
+  }, 40)
+  dotenv.config({ path: join(app.getAppPath(), '.env') })
+  dotenv.config({ path: join(app.getPath('userData'), '.env'), override: false })
+  const brainStore = new CognitiveStore(join(app.getPath('userData'), 'mochi-brain.sqlite'))
+  brain = new CognitiveRuntime(brainStore, () => process.env.GEMINI_API_KEY, (action) => requestCharacterAction(action as CharacterAction))
+  void brain.start(companionWindow!).then(() => brain?.configure({ dnd: behaviourSettings.doNotDisturb, autonomyLevel: behaviourSettings.autonomousEnabled ? 'HIGH' : 'LOW' }))
   screen.on('display-metrics-changed', syncDesktopWindowBounds)
   screen.on('display-removed', syncDesktopWindowBounds)
   screen.on('display-added', syncDesktopWindowBounds)
@@ -234,6 +330,10 @@ app.whenReady().then(() => {
 })
 
 app.on('before-quit', () => {
+  shouldQuit = true
+  globalShortcut.unregisterAll()
+  if (pointerPollTimer) clearInterval(pointerPollTimer)
+  void brain?.stop()
   if (positionSaveTimer) clearTimeout(positionSaveTimer)
   if (lastCharacterPosition) {
     mkdirSync(app.getPath('userData'), { recursive: true })

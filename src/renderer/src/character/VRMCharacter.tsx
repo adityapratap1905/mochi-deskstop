@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { useFrame, useLoader, useThree, type ThreeEvent } from '@react-three/fiber'
-import { Box3, Vector3 } from 'three'
+import { Box3, Euler, Quaternion, Vector3 } from 'three'
 import type { OrthographicCamera } from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { VRMUtils, type VRM } from '@pixiv/three-vrm'
@@ -12,19 +12,20 @@ import { approachAngle, calculateWalkPlaybackRate, calculateWalkSpeed } from './
 import type { AnimationName } from './AnimationTypes'
 import type { CharacterInteractionController } from './CharacterInteractionController'
 
-type Props = { vrm: VRM; config: CharacterConfig; interaction: CharacterInteractionController }
+type Props = { vrm: VRM; config: CharacterConfig; interaction: CharacterInteractionController; getSpeechElement: () => HTMLDivElement | null; getChatElement: () => HTMLDivElement | null }
 type Point = { x: number; y: number }
 
 const SHAPE_PADDING = 86
 const SCREEN_PADDING = 14
-export function VRMCharacter({ vrm, config, interaction }: Props) {
+export function VRMCharacter({ vrm, config, interaction, getSpeechElement, getChatElement }: Props) {
   const controller = useMemo(() => new CharacterAnimationController(vrm, config), [vrm, config])
   const animationManager = useMemo(() => new AnimationManager(vrm), [vrm])
   const fittedSize = useRef(new Vector3(config.referenceHeight * config.scale, config.referenceHeight * config.scale, 0))
   const fittedCenter = useRef(new Vector3(0, config.referenceHeight * config.scale * 0.5, 0))
   const screenPosition = useRef<Point | null>(null)
   const walkTarget = useRef<Point | null>(null)
-  const waypointIndex = useRef(-1)
+  const cursorPosition = useRef<Point | null>(null)
+  const headRest = useRef<Quaternion | null>(null)
   const previousState = useRef('IDLE')
   const lastAnimationState = useRef<string | null>(null)
   const facingYaw = useRef(0)
@@ -56,6 +57,8 @@ export function VRMCharacter({ vrm, config, interaction }: Props) {
     fittedBounds.getSize(fittedSize.current)
     fittedBounds.getCenter(fittedCenter.current)
     controller.captureRootRestTransform()
+    const head = vrm.humanoid?.getNormalizedBoneNode('head')
+    if (head) headRest.current = head.quaternion.clone()
 
     return () => {
       // React StrictMode replays effects in development. Defer disposal one task
@@ -79,6 +82,8 @@ export function VRMCharacter({ vrm, config, interaction }: Props) {
     }).catch((error: unknown) => console.error('Mochi desktop layout could not be loaded:', error))
     return () => { active = false }
   }, [])
+
+  useEffect(() => window.mochi.onPointerPosition((point) => { cursorPosition.current = point }), [])
 
   useEffect(() => {
     let active = true
@@ -130,24 +135,9 @@ export function VRMCharacter({ vrm, config, interaction }: Props) {
   const chooseWalkTarget = (position: Point, zoom: number): Point => {
     const halfWidth = fittedSize.current.x * zoom * 0.5 + SCREEN_PADDING
     const characterHeight = fittedSize.current.y * zoom
-    const top = Math.min(viewport.height - SCREEN_PADDING, characterHeight + SCREEN_PADDING)
-    const bottom = Math.max(top, viewport.height - SCREEN_PADDING)
     const left = halfWidth
     const right = Math.max(left, viewport.width - halfWidth)
-    const points = [
-      { x: left, y: top }, { x: right, y: top }, { x: right, y: bottom },
-      { x: left, y: bottom }, { x: (left + right) * 0.5, y: (top + bottom) * 0.5 }
-    ]
-    if (waypointIndex.current < 0) {
-      waypointIndex.current = points.reduce((best, point, index) => {
-        const distance = (point.x - position.x) ** 2 + (point.y - position.y) ** 2
-        const bestDistance = (points[best].x - position.x) ** 2 + (points[best].y - position.y) ** 2
-        return distance > bestDistance ? index : best
-      }, 0)
-    }
-    const target = points[waypointIndex.current]
-    waypointIndex.current = (waypointIndex.current + 1) % points.length
-    return target
+    return { x: position.x < viewport.width * 0.5 ? right : left, y: position.y }
   }
 
   const onPointerDown = (event: ThreeEvent<PointerEvent>) => {
@@ -188,6 +178,7 @@ export function VRMCharacter({ vrm, config, interaction }: Props) {
     const position = screenPosition.current
     if (position) void window.mochi.setCharacterPosition(position)
     if (!drag.current.moved) interaction.onCharacterClicked()
+    else interaction.onCharacterDragged()
   }
 
   useFrame((_, delta) => {
@@ -274,6 +265,19 @@ export function VRMCharacter({ vrm, config, interaction }: Props) {
       fittedCenter.current.y + (viewport.height * 0.5 - position.y) / zoom,
       facingYaw.current
     )
+    const head = vrm.humanoid?.getNormalizedBoneNode('head')
+    const cursor = cursorPosition.current
+    if (head && headRest.current) {
+      const headScreen = { x: position.x, y: position.y - fittedSize.current.y * zoom * 0.82 }
+      const dx = cursor ? cursor.x - headScreen.x : 0
+      const dy = cursor ? cursor.y - headScreen.y : 0
+      const distance = Math.hypot(dx, dy)
+      const influence = cursor ? Math.max(0, Math.min(1, 1 - Math.max(0, distance - 70) / 500)) : 0
+      const yaw = Math.max(-0.42, Math.min(0.42, dx / 420)) * influence
+      const pitch = Math.max(-0.25, Math.min(0.25, dy / 360)) * influence
+      const target = headRest.current.clone().multiply(new Quaternion().setFromEuler(new Euler(pitch, yaw, 0, 'YXZ')))
+      head.quaternion.slerp(target, 1 - Math.exp(-7 * safeDelta))
+    }
     vrm.update(safeDelta)
 
     hitRegionElapsed.current += safeDelta
@@ -281,12 +285,59 @@ export function VRMCharacter({ vrm, config, interaction }: Props) {
       hitRegionElapsed.current = 0
       const regionWidth = fittedSize.current.x * zoom + SHAPE_PADDING * 2
       const regionHeight = fittedSize.current.y * zoom + SHAPE_PADDING * 2
-      void window.mochi.setCharacterHitRegion({
-        x: position.x - regionWidth * 0.5,
-        y: position.y - fittedSize.current.y * zoom - SHAPE_PADDING,
-        width: regionWidth,
-        height: regionHeight
-      })
+      const characterX = position.x - regionWidth * 0.5
+      const characterY = position.y - fittedSize.current.y * zoom - SHAPE_PADDING
+      const bubble = getSpeechElement()
+      const chat = getChatElement()
+      let regionX = characterX
+      let regionY = characterY
+      let combinedWidth = regionWidth
+      let combinedHeight = regionHeight
+      if (bubble) {
+        const bubbleWidth = Math.min(260, viewport.width * 0.34)
+        const bubbleHeight = Math.min(190, viewport.height * 0.34)
+        const bubbleX = characterX + regionWidth + 12 + bubbleWidth <= viewport.width
+          ? characterX + regionWidth + 12
+          : Math.max(0, characterX - bubbleWidth - 12)
+        const bubbleY = Math.max(0, Math.min(viewport.height - bubbleHeight, characterY + 30))
+        bubble.style.left = `${bubbleX}px`
+        bubble.style.top = `${bubbleY}px`
+        bubble.style.width = `${bubbleWidth}px`
+        regionX = Math.min(regionX, bubbleX)
+        regionY = Math.min(regionY, bubbleY)
+        combinedWidth = Math.max(characterX + regionWidth, bubbleX + bubbleWidth) - regionX
+        combinedHeight = Math.max(characterY + regionHeight, bubbleY + bubbleHeight) - regionY
+      }
+      if (chat) {
+        const chatWidth = Math.min(340, viewport.width * 0.42)
+        const chatHeight = 150
+        chat.style.width = `${chatWidth}px`
+        if (chat.dataset.positioned !== 'true') {
+          const chatX = characterX + regionWidth + 12 + chatWidth <= viewport.width
+            ? characterX + regionWidth + 12
+            : Math.max(0, characterX - chatWidth - 12)
+          const chatY = Math.max(0, Math.min(viewport.height - chatHeight, position.y - chatHeight * 0.78))
+          chat.style.left = `${chatX}px`
+          chat.style.top = `${chatY}px`
+          chat.dataset.positioned = 'true'
+        }
+        const chatX = Number.parseFloat(chat.style.left) || 0
+        const chatY = Number.parseFloat(chat.style.top) || 0
+        const previousRight = regionX + combinedWidth
+        const previousBottom = regionY + combinedHeight
+        regionX = Math.min(regionX, chatX)
+        regionY = Math.min(regionY, chatY)
+        combinedWidth = Math.max(previousRight, chatX + chatWidth) - regionX
+        combinedHeight = Math.max(previousBottom, chatY + chatHeight) - regionY
+      }
+      if (chat?.dataset.dragging !== 'true') {
+        void window.mochi.setCharacterHitRegion({
+          x: regionX,
+          y: regionY,
+          width: combinedWidth,
+          height: combinedHeight
+        })
+      }
     }
   })
 

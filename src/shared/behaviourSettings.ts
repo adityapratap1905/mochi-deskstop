@@ -5,7 +5,7 @@ export type BehaviourSettings = {
   doNotDisturb: boolean
 }
 
-export type CharacterAction = 'LOOKING_AROUND' | 'WAVING' | 'WALKING' | 'SITTING' | 'HAPPY' | 'JUMPING' | 'GREETING'
+export type CharacterAction = 'LOOKING_AROUND' | 'WAVING' | 'WALKING' | 'SITTING' | 'HAPPY' | 'JUMPING' | 'GREETING' | 'EXCITED'
 
 export const defaultBehaviourSettings: BehaviourSettings = {
   autonomousEnabled: true,

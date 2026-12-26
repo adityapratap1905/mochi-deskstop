@@ -1,4 +1,4 @@
-﻿# Mochi Phase 3.5 — Mixamo Animation Integration Report
+# Mochi Phase 3.5 — Mixamo Animation Integration Report
 
 ## Existing architecture inspected
 
@@ -56,30 +56,30 @@ All six loaded in the live Electron run, each with 53 retargeted tracks and zero
 |---|---|
 | `pnpm install` | Passed; lockfile already current after adding Vitest |
 | `pnpm typecheck` | Passed |
-| `pnpm test` | Passed: 9 tests in 1 file |
+| `pnpm test` | Passed: 12 tests in 1 file |
 | `pnpm build` | Passed; production bundles emitted and all six FBXs copied to `out/renderer/mixamo/` |
 | `git diff --check` | Passed; Git printed normal line-ending conversion notices |
 
-Tests cover registry/path validation, retarget track mapping, missing-bone reporting, local-unit hips scale, clip fallback/validation, state mapping, loop/one-shot classification, duplicate load prevention/cache, cross-fades, disposal, missing-asset fallback, and return to idle.
+Tests cover registry/path validation, retarget track mapping, missing-bone reporting, local-unit hips scale, clip fallback/validation, state mapping, loop/one-shot classification, duplicate load prevention/cache, cross-fades, disposal, missing-asset fallback, return to idle, stride-derived travel speed, clip playback-rate matching, and walking until destination arrival.
 
 ## Windows 11 verification
 
 - Launched the actual Electron application with `$env:ELECTRON_RUN_AS_NODE = $null; pnpm dev`.
 - A Windows screen capture showed Mochi's full model rendered over the transparent desktop after the Mixamo idle clip loaded.
 - Renderer diagnostics confirmed six loaded clips, 53 mapped tracks per clip, no missing bones, and a hips scale of `0.0085866867` for this VRM/FBX set.
-- The live behavior log reported successful `IDLE`, `WALKING`, `WAVING`, `SITTING`, and `HAPPY`/dance clip starts, with timed transitions returning to `IDLE`. Character position changed during autonomous walking and remained within the full desktop bounds.
+- The live behavior log reported successful `IDLE`, `WALKING`, `WAVING`, `SITTING`, and `HAPPY`/dance clip starts, with timed transitions returning to `IDLE`. Character position changed during autonomous walking and remained within the full desktop bounds. After the walk refinement, the state stays `WALKING` until the desktop destination is reached.
 - The actual screenshot captured the character at the bottom display edge; hair and feet were visible in that capture.
 - I did not capture a frame during the brief wave or jump action, and did not separately visually review sitting/dance/jump poses. Their asset load and state mapping are verified, but their visual quality is not claimed as passed.
 - Blinking, spring-bone motion during each clip, hand dragging during a live clip, and tray clicks were not separately exercised in this pass.
 
 ## Performance considerations
 
-One `AnimationMixer` updates once in the existing frame loop; clips and actions are cached, and concurrent duplicate requests share one promise. FBX intermediate scene geometry/materials are disposed after retargeting. The renderer does not set React state per animation frame. The current six local FBXs total about 4.7 MB.
+Walking uses one `AnimationMixer` update per frame and derives ground travel from the Mixamo cycle duration and displayed stride estimate. Clips and actions are cached, and concurrent duplicate requests share one promise. FBX intermediate scene geometry/materials are disposed after retargeting. The renderer does not set React state per animation frame. The current six local FBXs total about 4.7 MB.
 
 ## Known limitations and next steps
 
 - The source model is still named `mochi_s1.vrm`; it was not changed. Mixamo clips play on its normalized VRM humanoid skeleton and do not replace its appearance.
-- Gait quality and foot contact depend on the supplied FBX and Mochi's proportions. Visual review of each action is still needed.
+- Walking travel is now derived from the displayed character height and FBX cycle duration, with the walk clip rate adjusted when travel speed is clamped. The gait remains dependent on the supplied FBX and Mochi's proportions. A frame-by-frame visual walk quality review is still needed.
 - Files are available in the current local checkout and build but intentionally not committed. Another machine needs the same authorized files in the documented folder.
 - The existing React Three Fiber `THREE.Clock` deprecation warning remains; it is unrelated to the FBX animation system.
 
@@ -99,5 +99,3 @@ $env:ELECTRON_RUN_AS_NODE = $null; pnpm dev
 ```
 
 PowerShell also listed the local FBXs, copied them into the registry folder, and captured the running Electron desktop for visual inspection.
-
-

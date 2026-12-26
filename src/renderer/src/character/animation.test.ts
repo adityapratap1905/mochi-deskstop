@@ -67,7 +67,7 @@ describe('Mixamo animation pipeline', () => {
   })
 
   it('registers all requested assets and only resolves known local paths', () => {
-    expect(Object.keys(animationAssetRegistry)).toEqual(['idle', 'walk', 'wave', 'sitting', 'dance', 'jump'])
+    expect(Object.keys(animationAssetRegistry)).toEqual(['idle', 'walk', 'wave', 'sitting', 'dance', 'jump', 'excited'])
     expect(resolveAnimationAssetPath('/mixamo/walk.fbx', 'file:///app/index.html')).toBe('file:///app/mixamo/walk.fbx')
     expect(() => resolveAnimationAssetPath('https://bad.example/idle.fbx')).toThrow()
     expect(() => resolveAnimationAssetPath('/mixamo/../secret.fbx')).toThrow()

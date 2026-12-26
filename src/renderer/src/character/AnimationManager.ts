@@ -36,7 +36,7 @@ export class AnimationManager {
 
     const url = resolveAnimationAssetPath(path)
     this.diagnostics.set(name, { name, status: 'loading' })
-    const request = this.loader.load(url, this.vrm).then(({ clip, missingBones, hipsPositionScale }) => {
+    const request = this.loader.load(url, this.vrm, undefined, { removeHipsTranslation: name === 'walk' }).then(({ clip, missingBones, hipsPositionScale }) => {
       if (this.disposed) return null
       clip.name = name
       this.clips.set(name, clip)

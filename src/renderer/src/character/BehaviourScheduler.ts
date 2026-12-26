@@ -2,20 +2,21 @@ import type { BehaviourSettings } from '../../../shared/behaviourSettings'
 import { BehaviourStateMachine, type BehaviourState, type BehaviourSnapshot } from './BehaviourStateMachine'
 
 const IDLE_ACTIVITIES: BehaviourState[] = [
-  'WALKING', 'LOOKING_AROUND', 'WALKING', 'WAVING', 'WALKING', 'SITTING', 'CONFUSED', 'HAPPY'
+  'WALKING', 'LOOKING_AROUND', 'WAVING', 'SITTING', 'CONFUSED', 'HAPPY', 'EXCITED', 'GREETING'
 ]
 const SLEEPY_AFTER_SECONDS = 240
 
 export class BehaviourScheduler {
   private timeSinceInteraction = 0
   private timeUntilActivity = 20
-  private activityIndex = 0
+  private previousActivity: BehaviourState | null = null
   private sleepPhase: 0 | 1 | 2 | 3 = 0
 
   reset(idleActivityFrequencySeconds: number): void {
     this.timeSinceInteraction = 0
-    this.timeUntilActivity = idleActivityFrequencySeconds
+    this.timeUntilActivity = this.nextActivityDelay(idleActivityFrequencySeconds)
     this.sleepPhase = 0
+    this.previousActivity = null
   }
 
   update(delta: number, machine: BehaviourStateMachine, settings: BehaviourSettings, snapshot: BehaviourSnapshot): void {
@@ -44,11 +45,16 @@ export class BehaviourScheduler {
     if (snapshot.settled && snapshot.to === 'IDLE') {
       this.timeUntilActivity -= delta
       if (this.timeUntilActivity <= 0) {
-        const next = IDLE_ACTIVITIES[this.activityIndex % IDLE_ACTIVITIES.length]
-        this.activityIndex += 1
-        this.timeUntilActivity = settings.idleActivityFrequencySeconds
+        const candidates = IDLE_ACTIVITIES.filter((activity) => !(activity === 'WALKING' && this.previousActivity === 'WALKING'))
+        const next = candidates[Math.floor(Math.random() * candidates.length)]
+        this.previousActivity = next
+        this.timeUntilActivity = this.nextActivityDelay(settings.idleActivityFrequencySeconds)
         machine.request(next)
       }
     }
+  }
+
+  private nextActivityDelay(seconds: number): number {
+    return seconds * (0.85 + Math.random() * 0.55)
   }
 }

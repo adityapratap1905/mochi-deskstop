@@ -7,7 +7,8 @@ const ANIMATION_FILE: Record<AnimationName, string> = {
   wave: 'wave.fbx',
   sitting: 'sitting.fbx',
   dance: 'dance.fbx',
-  jump: 'jump.fbx'
+  jump: 'jump.fbx',
+  excited: 'Excited.fbx'
 }
 
 export const animationAssetRegistry: Readonly<Record<AnimationName, string>> = Object.freeze(

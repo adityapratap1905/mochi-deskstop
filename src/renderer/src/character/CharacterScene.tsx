@@ -1,8 +1,9 @@
-import { Component, Suspense, type ErrorInfo, type ReactNode } from 'react'
+import { Component, Suspense, useCallback, useRef, type ErrorInfo, type ReactNode } from 'react'
 import { Canvas } from '@react-three/fiber'
 import type { CharacterConfig } from './characterConfig'
 import { CharacterLoader } from './CharacterLoader'
 import type { CharacterInteractionController } from './CharacterInteractionController'
+import { CharacterChatWidget } from '../cognitive/CharacterChatWidget'
 
 class CharacterLoadBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
   state = { failed: false }
@@ -23,9 +24,14 @@ class CharacterLoadBoundary extends Component<{ children: ReactNode }, { failed:
   }
 }
 
-export function CharacterScene({ config, interaction }: { config: CharacterConfig; interaction: CharacterInteractionController }) {
+export function CharacterScene({ config, interaction, speech = '', onSendMessage }: { config: CharacterConfig; interaction: CharacterInteractionController; speech?: string; onSendMessage: (message: string) => Promise<string> }) {
+  const speechElement = useRef<HTMLDivElement>(null)
+  const chatElement = useRef<HTMLDivElement>(null)
+  const setChatElement = useCallback((element: HTMLDivElement | null) => { chatElement.current = element }, [])
   return (
     <div className="character-scene" aria-label="Mochi 3D character">
+      {speech && <div ref={speechElement} className="character-speech" role="status" aria-live="polite">{speech}</div>}
+      <CharacterChatWidget setElement={setChatElement} onSend={onSendMessage} />
       <Canvas
         className="character-canvas"
         orthographic
@@ -42,7 +48,7 @@ export function CharacterScene({ config, interaction }: { config: CharacterConfi
         <directionalLight position={[-3, 2, -2]} intensity={0.65} color="#c9b8ff" />
         <CharacterLoadBoundary>
           <Suspense fallback={null}>
-            <CharacterLoader config={config} interaction={interaction} />
+            <CharacterLoader config={config} interaction={interaction} getSpeechElement={() => speechElement.current} getChatElement={() => chatElement.current} />
           </Suspense>
         </CharacterLoadBoundary>
       </Canvas>

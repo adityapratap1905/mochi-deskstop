@@ -1,4 +1,4 @@
-export const animationNames = ['idle', 'walk', 'wave', 'sitting', 'dance', 'jump'] as const
+export const animationNames = ['idle', 'walk', 'wave', 'sitting', 'dance', 'jump', 'excited'] as const
 
 export type AnimationName = typeof animationNames[number]
 export type AnimationLoopMode = 'loop' | 'once'

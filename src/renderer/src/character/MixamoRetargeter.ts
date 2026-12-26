@@ -30,8 +30,9 @@ export const mixamoBoneMap: Readonly<Record<string, VRMHumanBoneName>> = Object.
 })
 
 export type RetargetResult = { clip: AnimationClip; missingBones: string[]; hipsPositionScale: number }
+export type RetargetOptions = { removeHipsTranslation?: boolean }
 
-export function retargetMixamoClip(asset: Group, vrm: VRM, clipName?: string): RetargetResult {
+export function retargetMixamoClip(asset: Group, vrm: VRM, clipName?: string, options: RetargetOptions = {}): RetargetResult {
   const sourceClip = clipName
     ? AnimationClip.findByName(asset.animations, clipName)
     : AnimationClip.findByName(asset.animations, 'mixamo.com') ?? asset.animations[0]
@@ -85,6 +86,9 @@ export function retargetMixamoClip(asset: Group, vrm: VRM, clipName?: string): R
       }
       tracks.push(new QuaternionKeyframeTrack(`${targetNode.name}.quaternion`, sourceTrack.times, values))
     } else if (sourceTrack instanceof VectorKeyframeTrack && property === 'position') {
+      // Desktop walking already moves the character root horizontally. A second
+      // hips translation in the authored clip produces visible drifting/bobbing.
+      if (vrmBone === 'hips' && options.removeHipsTranslation) continue
       // Mixamo translation is authored on hips. Preserve other mapped position tracks without height scaling.
       const values = Array.from(sourceTrack.values, (value, index) => {
         const sign = vrm.meta?.metaVersion === '0' && index % 3 !== 1 ? -1 : 1

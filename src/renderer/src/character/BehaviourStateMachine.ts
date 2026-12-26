@@ -1,6 +1,6 @@
 export const behaviourStates = [
   'IDLE', 'LOOKING_AROUND', 'HAPPY', 'SAD', 'CONFUSED', 'ANNOYED',
-  'SLEEPY', 'SLEEPING', 'WAVING', 'WALKING', 'SITTING', 'JUMPING', 'GREETING'
+  'SLEEPY', 'SLEEPING', 'WAVING', 'WALKING', 'SITTING', 'JUMPING', 'GREETING', 'EXCITED'
 ] as const
 
 export type BehaviourState = typeof behaviourStates[number]
@@ -24,7 +24,8 @@ const STATE_DURATIONS: Partial<Record<BehaviourState, number>> = {
   WAVING: 2.8,
   SITTING: 8,
   JUMPING: 1.6,
-  GREETING: 2.8
+  GREETING: 2.8,
+  EXCITED: 3.8
 }
 
 export class BehaviourStateMachine {

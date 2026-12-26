@@ -7,7 +7,7 @@ export class CharacterInteractionController {
   readonly scheduler = new BehaviourScheduler()
   private settings: BehaviourSettings
 
-  constructor(settings: BehaviourSettings) {
+  constructor(settings: BehaviourSettings, private readonly onBrainEvent?: (event: 'USER_INTERACTION' | 'CHARACTER_CLICKED' | 'CHARACTER_DRAGGED') => void) {
     this.settings = settings
     this.scheduler.reset(settings.idleActivityFrequencySeconds)
   }
@@ -26,14 +26,18 @@ export class CharacterInteractionController {
   }
 
   onUserInteraction(): void {
+    this.onBrainEvent?.('USER_INTERACTION')
     this.scheduler.reset(this.settings.idleActivityFrequencySeconds)
     if (this.stateMachine.state !== 'IDLE') this.stateMachine.request('IDLE', 0.4, true)
   }
 
   onCharacterClicked(): void {
+    this.onBrainEvent?.('CHARACTER_CLICKED')
     this.onUserInteraction()
     this.stateMachine.request('HAPPY', 0.4, true)
   }
+
+  onCharacterDragged(): void { this.onBrainEvent?.('CHARACTER_DRAGGED') }
 
   onIdleTimeout(): void {
     if (this.settings.autonomousEnabled && !this.settings.doNotDisturb) {

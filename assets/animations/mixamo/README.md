@@ -10,6 +10,7 @@ Place authorized Mixamo FBX animation-only downloads in this folder using these 
 | `sitting.fbx` | Seated loop |
 | `dance.fbx` | Dance loop |
 | `jump.fbx` | Jump one-shot |
+| `Excited.fbx` | Excited one-shot |
 
 Download FBX without skin, using a Mixamo humanoid rig with standard `mixamorig...` bone names. Keep the source files local and confirm the Adobe Mixamo terms for your intended distribution. These files are not included in this repository. Until a file is present, Mochi uses the existing procedural behaviour for that action.
 
