@@ -3,17 +3,24 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { defaultBehaviourSettings, normaliseBehaviourSettings, type BehaviourSettings, type CharacterAction } from '../shared/behaviourSettings'
-import type { CharacterHitRegion, DesktopLayout, DesktopPoint } from '../shared/desktop'
+import type { CharacterHitRegion, CharacterHitRegions, CharacterHitShape, DesktopLayout, DesktopPoint } from '../shared/desktop'
 import { z } from 'zod'
 import dotenv from 'dotenv'
 import { CognitiveRuntime } from './cognitive/CognitiveRuntime'
 import { CognitiveStore } from './cognitive/CognitiveStore'
 import { defaultBrainSettings } from './cognitive/types'
+import { defaultVoiceSettings, normaliseVoiceSettings, type VoiceSettings } from '../shared/voiceSettings'
+import { ElevenLabsTTSProvider } from './voice/ElevenLabsTTSProvider'
 
 let companionWindow: BrowserWindow | null = null
 let tray: Tray | null = null
 let positionSaveTimer: NodeJS.Timeout | null = null
 let pointerPollTimer: NodeJS.Timeout | null = null
+let companionHitRegions: CharacterHitRegions = [{ x: 0, y: 0, width: 1, height: 1 }]
+let companionVisualOnlyRegions: CharacterHitRegions = []
+let companionMouseCaptured = false
+let companionIgnoringMouse = true
+let loggedInteractiveRegionDiagnostics = false
 let shouldQuit = false
 let quietMode = false
 let behaviourSettings = defaultBehaviourSettings
@@ -21,13 +28,28 @@ let lastCharacterPosition: { x: number; y: number } | null = null
 let brain: CognitiveRuntime | null = null
 let brainDashboard: BrowserWindow | null = null
 let quickChatWindow: BrowserWindow | null = null
-const brainSettingsUpdateSchema = z.object({ autonomyLevel: z.enum(['HIGH', 'MEDIUM', 'LOW']).optional(), backgroundIntervalSeconds: z.number().int().min(30).max(3600).optional(), minimumAutonomousCooldownMinutes: z.number().int().min(0).max(1440).optional(), maxUnsolicitedPerDay: z.number().int().min(0).max(3).optional(), dnd: z.boolean().optional(), quietHoursStart: z.number().int().min(0).max(23).optional(), quietHoursEnd: z.number().int().min(0).max(23).optional(), maxActiveGoals: z.number().int().min(1).max(20).optional(), localModel: z.string().min(1).max(100).optional(), localEndpoint: z.string().url().refine((value) => new URL(value).hostname === '127.0.0.1' || new URL(value).hostname === 'localhost', 'Local provider must use loopback.').optional(), geminiEnabled: z.boolean().optional() }).strict()
+let voiceSettings: VoiceSettings = defaultVoiceSettings
+let elevenLabs: ElevenLabsTTSProvider
+const brainSettingsUpdateSchema = z.object({ autonomyLevel: z.enum(['HIGH', 'MEDIUM', 'LOW']).optional(), backgroundIntervalSeconds: z.number().int().min(30).max(3600).optional(), minimumAutonomousCooldownMinutes: z.number().int().min(0).max(1440).optional(), maxUnsolicitedPerDay: z.number().int().min(0).max(3).optional(), dnd: z.boolean().optional(), quietHoursStart: z.number().int().min(0).max(23).optional(), quietHoursEnd: z.number().int().min(0).max(23).optional(), maxActiveGoals: z.number().int().min(1).max(20).optional(), localModel: z.string().min(1).max(100).optional(), localEndpoint: z.string().url().refine((value) => new URL(value).hostname === '127.0.0.1' || new URL(value).hostname === 'localhost', 'Local provider must use loopback.').optional() }).strict()
 
 type CharacterPosition = DesktopPoint
 type HitRegion = CharacterHitRegion
 
 function settingsPath(): string { return join(app.getPath('userData'), 'behaviour-settings.json') }
 function positionPath(): string { return join(app.getPath('userData'), 'character-position.json') }
+function voiceSettingsPath(): string { return join(app.getPath('userData'), 'voice-settings.json') }
+
+function loadVoiceSettings(): void {
+  try { voiceSettings = normaliseVoiceSettings(JSON.parse(readFileSync(voiceSettingsPath(), 'utf8'))) }
+  catch { voiceSettings = defaultVoiceSettings }
+}
+
+function saveVoiceSettings(next: unknown): VoiceSettings {
+  voiceSettings = normaliseVoiceSettings(next)
+  mkdirSync(app.getPath('userData'), { recursive: true })
+  writeFileSync(voiceSettingsPath(), JSON.stringify(voiceSettings, null, 2), 'utf8')
+  return voiceSettings
+}
 
 function loadBehaviourSettings(): void {
   try { behaviourSettings = normaliseBehaviourSettings(JSON.parse(readFileSync(settingsPath(), 'utf8'))) }
@@ -76,14 +98,42 @@ function saveCharacterPosition(position: CharacterPosition): void {
   }, 300)
 }
 
-function applyCharacterHitRegion(region: HitRegion): void {
+function applyCharacterHitRegion(input: HitRegion | CharacterHitRegions | CharacterHitShape): void {
   if (!companionWindow || companionWindow.isDestroyed()) return
   const bounds = companionWindow.getBounds()
-  const x = Math.floor(Math.max(0, Math.min(bounds.width - 1, region.x)))
-  const y = Math.floor(Math.max(0, Math.min(bounds.height - 1, region.y)))
-  const width = Math.max(1, Math.min(bounds.width - x, Math.ceil(region.width)))
-  const height = Math.max(1, Math.min(bounds.height - y, Math.ceil(region.height)))
-  companionWindow.setShape([{ x, y, width, height }])
+  const shape = !Array.isArray(input) && 'interactive' in input
+    ? input
+    : { interactive: Array.isArray(input) ? input : [input], visualOnly: [] }
+  const clip = (regions: CharacterHitRegions) => regions.slice(0, 256).flatMap((region) => {
+    const x = Math.floor(Math.max(0, Math.min(bounds.width - 1, region.x)))
+    const y = Math.floor(Math.max(0, Math.min(bounds.height - 1, region.y)))
+    if (x >= bounds.width || y >= bounds.height) return []
+    const width = Math.max(1, Math.min(bounds.width - x, Math.ceil(region.width)))
+    const height = Math.max(1, Math.min(bounds.height - y, Math.ceil(region.height)))
+    return [{ x, y, width, height }]
+  })
+  const clippedInteractive = clip(shape.interactive)
+  const clippedVisualOnly = clip(shape.visualOnly ?? [])
+  if (clippedInteractive.length) {
+    companionHitRegions = clippedInteractive
+    companionVisualOnlyRegions = clippedVisualOnly
+    companionWindow.setShape([...clippedInteractive, ...clippedVisualOnly])
+    if (!app.isPackaged && !loggedInteractiveRegionDiagnostics) {
+      loggedInteractiveRegionDiagnostics = true
+      const area = clippedInteractive.reduce((sum, region) => sum + region.width * region.height, 0)
+      console.warn('[Mochi native input shape]', JSON.stringify({ interactiveRectangles: clippedInteractive.length, visualOnlyRectangles: clippedVisualOnly.length, coveredViewportFraction: Number((area / (bounds.width * bounds.height)).toFixed(3)) }))
+    }
+  }
+}
+
+function updateCompanionMouseRouting(point: DesktopPoint): void {
+  if (!companionWindow || companionWindow.isDestroyed()) return
+  const inside = companionMouseCaptured || companionHitRegions.some((region) => point.x >= region.x && point.y >= region.y && point.x < region.x + region.width && point.y < region.y + region.height)
+  const shouldIgnore = !inside
+  if (shouldIgnore === companionIgnoringMouse) return
+  companionIgnoringMouse = shouldIgnore
+  if (!app.isPackaged) console.warn('[Mochi mouse routing]', JSON.stringify({ point, shouldIgnore, capture: companionMouseCaptured }))
+  companionWindow.setIgnoreMouseEvents(shouldIgnore, shouldIgnore ? { forward: true } : undefined)
 }
 
 function syncDesktopWindowBounds(): void {
@@ -92,7 +142,8 @@ function syncDesktopWindowBounds(): void {
   const current = companionWindow.getBounds()
   if (current.x !== bounds.x || current.y !== bounds.y || current.width !== bounds.width || current.height !== bounds.height) {
     companionWindow.setBounds(bounds)
-    companionWindow.setShape([{ x: 0, y: 0, width: 1, height: 1 }])
+    companionHitRegions = [{ x: 0, y: 0, width: 1, height: 1 }]
+    companionWindow.setShape(companionHitRegions)
   }
 }
 
@@ -126,7 +177,10 @@ function createCompanionWindow(): void {
   })
   companionWindow.on('close', (event) => { if (!shouldQuit) event.preventDefault() })
 
-  companionWindow.setShape([{ x: 0, y: 0, width: 1, height: 1 }])
+  companionHitRegions = [{ x: 0, y: 0, width: 1, height: 1 }]
+  companionWindow.setShape(companionHitRegions)
+  companionIgnoringMouse = true
+  companionWindow.setIgnoreMouseEvents(true, { forward: true })
   companionWindow.setAlwaysOnTop(true, 'floating')
   companionWindow.setMenuBarVisibility(false)
 
@@ -251,15 +305,33 @@ ipcMain.handle('mochi:show', () => {
   companionWindow?.focus()
 })
 ipcMain.handle('mochi:get-behaviour-settings', () => behaviourSettings)
+ipcMain.handle('mochi:voice:get-settings', () => ({ ...voiceSettings, apiKeyConfigured: Boolean(process.env.ELEVENLABS_API_KEY) }))
+ipcMain.handle('mochi:voice:set-settings', (_event, value: unknown) => saveVoiceSettings(value))
+ipcMain.handle('mochi:voice:list', async () => elevenLabs.listMyVoices())
+ipcMain.handle('mochi:voice:synthesize', async (_event, value: unknown) => {
+  const text = z.string().trim().min(1).max(3000).parse(value)
+  return elevenLabs.synthesize(text, voiceSettings)
+})
 ipcMain.handle('mochi:get-desktop-layout', (): DesktopLayout => ({ bounds: desktopBounds(), characterPosition: lastCharacterPosition ?? readCharacterPosition() }))
 ipcMain.handle('mochi:set-character-position', (_event, position: CharacterPosition) => {
   if (!position || !Number.isFinite(position.x) || !Number.isFinite(position.y)) return false
   saveCharacterPosition(position)
   return true
 })
-ipcMain.handle('mochi:set-character-hit-region', (_event, region: HitRegion) => {
-  if (!region || ![region.x, region.y, region.width, region.height].every(Number.isFinite) || region.width <= 0 || region.height <= 0) return false
-  applyCharacterHitRegion(region)
+ipcMain.handle('mochi:set-character-hit-region', (_event, value: unknown) => {
+  const regionSchema = z.object({ x: z.number().finite(), y: z.number().finite(), width: z.number().finite().positive(), height: z.number().finite().positive() }).strict()
+  const regionsSchema = z.array(regionSchema).max(256)
+  const shapeSchema = z.object({ interactive: regionsSchema.min(1), visualOnly: regionsSchema.optional() }).strict()
+  const parsed = z.union([regionSchema, regionsSchema.min(1), shapeSchema]).safeParse(value)
+  if (!parsed.success) return false
+  applyCharacterHitRegion(parsed.data)
+  return true
+})
+ipcMain.handle('mochi:set-mouse-capture', (_event, value: unknown) => {
+  if (typeof value !== 'boolean') return false
+  companionMouseCaptured = value
+  const bounds = companionWindow?.getBounds()
+  if (bounds) updateCompanionMouseRouting({ x: screen.getCursorScreenPoint().x - bounds.x, y: screen.getCursorScreenPoint().y - bounds.y })
   return true
 })
 
@@ -277,7 +349,6 @@ ipcMain.handle('mochi:brain:configure', async (_event, value: unknown) => {
 ipcMain.handle('mochi:brain:memory:create', async (_event, value: unknown) => { if (!brain) throw new Error('Cognitive runtime is not ready.'); const input = z.object({ category: z.enum(['EPISODIC', 'SEMANTIC']), content: z.string().trim().min(1).max(1000), tags: z.array(z.string().max(32)).max(8).optional() }).strict().parse(value); await brain.createMemory(input) })
 ipcMain.handle('mochi:brain:memory:delete', async (_event, value: unknown) => { if (!brain) throw new Error('Cognitive runtime is not ready.'); const id = z.string().uuid().parse(value); await brain.deleteMemory(id) })
 ipcMain.handle('mochi:brain:goal:complete', async (_event, id: unknown, status: unknown) => { if (!brain) throw new Error('Cognitive runtime is not ready.'); await brain.completeGoal(z.string().uuid().parse(id), z.enum(['COMPLETED', 'CANCELLED', 'FAILED']).parse(status)) })
-ipcMain.handle('mochi:brain:mock', async (_event, value: unknown) => { if (!brain) throw new Error('Cognitive runtime is not ready.'); await brain.setMockEnabled(z.boolean().parse(value)) })
 ipcMain.handle('mochi:brain:event', async (_event, value: unknown) => { if (!brain) throw new Error('Cognitive runtime is not ready.'); const type = z.enum(['USER_INTERACTION', 'CHARACTER_CLICKED', 'CHARACTER_DRAGGED']).parse(value); await brain.handleEvent({ id: randomUUID(), type, at: Date.now(), payload: {} }) })
 ipcMain.handle('mochi:brain:cycle', async () => { if (!brain) throw new Error('Cognitive runtime is not ready.'); return brain.handleEvent({ id: randomUUID(), type: 'AUTONOMOUS_CYCLE_DUE', at: Date.now(), payload: {} }) })
 ipcMain.handle('mochi:brain:close', () => brainDashboard?.close())
@@ -292,6 +363,8 @@ app.whenReady().then(() => {
     callback(isLocalApp && audioOnly)
   })
   loadBehaviourSettings()
+  loadVoiceSettings()
+  elevenLabs = new ElevenLabsTTSProvider(() => process.env.ELEVENLABS_API_KEY)
   // Keep the existing character activity controls and the cognitive scheduler on one preference source.
   lastCharacterPosition = readCharacterPosition()
   createCompanionWindow()
@@ -303,11 +376,12 @@ app.whenReady().then(() => {
     const cursor = screen.getCursorScreenPoint()
     const bounds = companionWindow.getBounds()
     const point = { x: cursor.x - bounds.x, y: cursor.y - bounds.y }
+    updateCompanionMouseRouting(point)
     const current = `${point.x},${point.y}`
     if (current === lastPointer) return
     lastPointer = current
     companionWindow.webContents.send('mochi:pointer-position', point)
-  }, 40)
+  }, 12)
   dotenv.config({ path: join(app.getAppPath(), '.env') })
   dotenv.config({ path: join(app.getPath('userData'), '.env'), override: false })
   const brainStore = new CognitiveStore(join(app.getPath('userData'), 'mochi-brain.sqlite'))

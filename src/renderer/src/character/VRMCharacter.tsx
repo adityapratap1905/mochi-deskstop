@@ -12,12 +12,50 @@ import { approachAngle, calculateWalkPlaybackRate, calculateWalkSpeed } from './
 import type { AnimationName } from './AnimationTypes'
 import type { CharacterInteractionController } from './CharacterInteractionController'
 
-type Props = { vrm: VRM; config: CharacterConfig; interaction: CharacterInteractionController; getSpeechElement: () => HTMLDivElement | null; getChatElement: () => HTMLDivElement | null }
+type Props = { vrm: VRM; config: CharacterConfig; interaction: CharacterInteractionController; getSpeechElement: () => HTMLDivElement | null; getChatElement: () => HTMLDivElement | null; includeChatHitRegion: boolean }
 type Point = { x: number; y: number }
 
 const SHAPE_PADDING = 86
 const SCREEN_PADDING = 14
-export function VRMCharacter({ vrm, config, interaction, getSpeechElement, getChatElement }: Props) {
+const HIT_SAMPLE_WIDTH = 160
+const HIT_SAMPLE_HEIGHT = 90
+
+function sampleCharacterHitRegions(canvas: HTMLCanvasElement, viewportWidth: number, viewportHeight: number, sampler: HTMLCanvasElement): Array<{ x: number; y: number; width: number; height: number }> {
+  const context = sampler.getContext('2d', { willReadFrequently: true })
+  if (!context || viewportWidth <= 0 || viewportHeight <= 0) return []
+  context.clearRect(0, 0, HIT_SAMPLE_WIDTH, HIT_SAMPLE_HEIGHT)
+  context.drawImage(canvas, 0, 0, HIT_SAMPLE_WIDTH, HIT_SAMPLE_HEIGHT)
+  const pixels = context.getImageData(0, 0, HIT_SAMPLE_WIDTH, HIT_SAMPLE_HEIGHT).data
+  const open = new Map<string, { x: number; y: number; width: number; height: number }>()
+  const complete: Array<{ x: number; y: number; width: number; height: number }> = []
+  const sx = viewportWidth / HIT_SAMPLE_WIDTH
+  const sy = viewportHeight / HIT_SAMPLE_HEIGHT
+  for (let row = 0; row < HIT_SAMPLE_HEIGHT; row += 1) {
+    const spans: Array<[number, number]> = []
+    let start = -1
+    for (let column = 0; column < HIT_SAMPLE_WIDTH; column += 1) {
+      const alpha = pixels[(row * HIT_SAMPLE_WIDTH + column) * 4 + 3]
+      if (alpha >= 20 && start < 0) start = column
+      if ((alpha < 20 || column === HIT_SAMPLE_WIDTH - 1) && start >= 0) {
+        const end = alpha >= 20 && column === HIT_SAMPLE_WIDTH - 1 ? column + 1 : column
+        spans.push([start, end])
+        start = -1
+      }
+    }
+    const keys = new Set(spans.map(([left, right]) => `${left}:${right}`))
+    for (const [key, region] of open) if (!keys.has(key)) { complete.push(region); open.delete(key) }
+    for (const [left, right] of spans) {
+      const key = `${left}:${right}`
+      const region = open.get(key)
+      if (region) region.height += sy
+      else open.set(key, { x: left * sx, y: row * sy, width: (right - left) * sx, height: sy })
+    }
+  }
+  complete.push(...open.values())
+  return complete.slice(0, 240)
+}
+
+export function VRMCharacter({ vrm, config, interaction, getSpeechElement, getChatElement, includeChatHitRegion }: Props) {
   const controller = useMemo(() => new CharacterAnimationController(vrm, config), [vrm, config])
   const animationManager = useMemo(() => new AnimationManager(vrm), [vrm])
   const fittedSize = useRef(new Vector3(config.referenceHeight * config.scale, config.referenceHeight * config.scale, 0))
@@ -31,6 +69,8 @@ export function VRMCharacter({ vrm, config, interaction, getSpeechElement, getCh
   const lastAnimationState = useRef<string | null>(null)
   const facingYaw = useRef(0)
   const hitRegionElapsed = useRef(0)
+  const hitSampler = useRef<HTMLCanvasElement | null>(null)
+  const hitShapeDiagnosed = useRef(false)
   const drag = useRef({ active: false, moved: false, offsetX: 0, offsetY: 0, startX: 0, startY: 0 })
   const vrmDisposalTimer = useRef<number | null>(null)
   const animationDisposalTimer = useRef<number | null>(null)
@@ -147,6 +187,7 @@ export function VRMCharacter({ vrm, config, interaction, getSpeechElement, getCh
     if (!position) return
     const pointerTarget = event.target as (EventTarget & { setPointerCapture: (pointerId: number) => void }) | null
     pointerTarget?.setPointerCapture(event.pointerId)
+    void window.mochi.setMouseCapture(true)
     drag.current = {
       active: true,
       moved: false,
@@ -173,6 +214,7 @@ export function VRMCharacter({ vrm, config, interaction, getSpeechElement, getCh
 
   const onPointerUp = (event: ThreeEvent<PointerEvent>) => {
     if (!drag.current.active) return
+    void window.mochi.setMouseCapture(false)
     drag.current.active = false
     const pointerTarget = event.target as (EventTarget & { releasePointerCapture: (pointerId: number) => void }) | null
     pointerTarget?.releasePointerCapture(event.pointerId)
@@ -296,55 +338,55 @@ export function VRMCharacter({ vrm, config, interaction, getSpeechElement, getCh
       const characterX = position.x - regionWidth * 0.5
       const characterY = position.y - fittedSize.current.y * zoom - SHAPE_PADDING
       const bubble = getSpeechElement()
-      const chat = getChatElement()
-      let regionX = characterX
-      let regionY = characterY
-      let combinedWidth = regionWidth
-      let combinedHeight = regionHeight
+      let visualOnlyRegions: Array<{ x: number; y: number; width: number; height: number }> = []
       if (bubble) {
         const bubbleWidth = Math.min(260, viewport.width * 0.34)
         const bubbleHeight = Math.min(190, viewport.height * 0.34)
-        const bubbleX = characterX + regionWidth + 12 + bubbleWidth <= viewport.width
-          ? characterX + regionWidth + 12
-          : Math.max(0, characterX - bubbleWidth - 12)
+        const bubbleX = characterX + regionWidth + 12 + bubbleWidth <= viewport.width ? characterX + regionWidth + 12 : Math.max(0, characterX - bubbleWidth - 12)
         const bubbleY = Math.max(0, Math.min(viewport.height - bubbleHeight, characterY + 30))
         bubble.style.left = `${bubbleX}px`
         bubble.style.top = `${bubbleY}px`
         bubble.style.width = `${bubbleWidth}px`
-        regionX = Math.min(regionX, bubbleX)
-        regionY = Math.min(regionY, bubbleY)
-        combinedWidth = Math.max(characterX + regionWidth, bubbleX + bubbleWidth) - regionX
-        combinedHeight = Math.max(characterY + regionHeight, bubbleY + bubbleHeight) - regionY
+        const bubbleBounds = bubble.getBoundingClientRect()
+        if (bubbleBounds.width > 0 && bubbleBounds.height > 0) visualOnlyRegions = [{ x: bubbleBounds.left, y: bubbleBounds.top, width: bubbleBounds.width, height: bubbleBounds.height }]
       }
-      if (chat) {
-        const chatWidth = Math.min(340, viewport.width * 0.42)
-        const chatHeight = 150
+      const chat = getChatElement()
+      let regions: Array<{ x: number; y: number; width: number; height: number }> = []
+      const canvas = document.querySelector<HTMLCanvasElement>('canvas.character-canvas')
+      if (canvas) {
+        if (!hitSampler.current) {
+          hitSampler.current = document.createElement('canvas')
+          hitSampler.current.width = HIT_SAMPLE_WIDTH
+          hitSampler.current.height = HIT_SAMPLE_HEIGHT
+        }
+        try { regions = sampleCharacterHitRegions(canvas, viewport.width, viewport.height, hitSampler.current) } catch { regions = [] }
+      }
+      if (regions.length === 0) regions = [{ x: characterX, y: characterY, width: regionWidth, height: regionHeight }]
+      if (!hitShapeDiagnosed.current && canvas && canvas.width > 0 && canvas.height > 0) {
+        hitShapeDiagnosed.current = true
+        const covered = regions.reduce((sum, region) => sum + region.width * region.height, 0) / Math.max(1, viewport.width * viewport.height)
+        console.warn('[Mochi hit-shape diagnostic]', JSON.stringify({ canvasWidth: canvas?.width ?? 0, canvasHeight: canvas?.height ?? 0, regionCount: regions.length, coveredViewportFraction: Number(covered.toFixed(3)) }))
+      }
+      if (includeChatHitRegion && chat) {
+        const chatWidth = Math.min(420, viewport.width - 24)
+        const chatHeight = 56
         chat.style.width = `${chatWidth}px`
         if (chat.dataset.positioned !== 'true') {
-          const chatX = characterX + regionWidth + 12 + chatWidth <= viewport.width
-            ? characterX + regionWidth + 12
-            : Math.max(0, characterX - chatWidth - 12)
-          const chatY = Math.max(0, Math.min(viewport.height - chatHeight, position.y - chatHeight * 0.78))
+          const chatX = Math.max(12, Math.min(viewport.width - chatWidth - 12, position.x - chatWidth * 0.5))
+          const belowCharacter = position.y + 12
+          const chatY = belowCharacter + chatHeight <= viewport.height - 8
+            ? belowCharacter
+            : Math.max(8, position.y - chatHeight - 16)
           chat.style.left = `${chatX}px`
           chat.style.top = `${chatY}px`
           chat.dataset.positioned = 'true'
         }
         const chatX = Number.parseFloat(chat.style.left) || 0
         const chatY = Number.parseFloat(chat.style.top) || 0
-        const previousRight = regionX + combinedWidth
-        const previousBottom = regionY + combinedHeight
-        regionX = Math.min(regionX, chatX)
-        regionY = Math.min(regionY, chatY)
-        combinedWidth = Math.max(previousRight, chatX + chatWidth) - regionX
-        combinedHeight = Math.max(previousBottom, chatY + chatHeight) - regionY
+        regions.push({ x: chatX, y: chatY, width: chatWidth, height: chatHeight })
       }
       if (chat?.dataset.dragging !== 'true') {
-        void window.mochi.setCharacterHitRegion({
-          x: regionX,
-          y: regionY,
-          width: combinedWidth,
-          height: combinedHeight
-        })
+        void window.mochi.setCharacterHitRegion({ interactive: regions, visualOnly: visualOnlyRegions })
       }
     }
   })

@@ -46,14 +46,13 @@ export function CharacterChatWidget({ setElement, onSend }: { setElement: (eleme
     }
   }, [])
 
-  const speak = (text: string) => {
-    if (!voiceEnabled || !('speechSynthesis' in window)) return
-    window.speechSynthesis.cancel()
-    const utterance = new SpeechSynthesisUtterance(text)
-    utterance.lang = 'hi-IN'
-    utterance.rate = 1.02
-    window.speechSynthesis.speak(utterance)
-  }
+  useEffect(() => {
+    let mounted = true
+    void window.mochi.getVoiceSettings().then((settings) => { if (mounted) setVoiceEnabled(settings.enabled) })
+    const onVoiceError = (event: Event) => setError((event as CustomEvent<string>).detail)
+    window.addEventListener('mochi-voice-error', onVoiceError)
+    return () => { mounted = false; window.removeEventListener('mochi-voice-error', onVoiceError) }
+  }, [])
 
   const send = async (raw: string) => {
     const text = raw.trim()
@@ -61,9 +60,8 @@ export function CharacterChatWidget({ setElement, onSend }: { setElement: (eleme
     setBusy(true)
     setError('')
     try {
-      const reply = await onSend(text)
+      await onSend(text)
       setMessage('')
-      speak(reply)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
@@ -80,6 +78,7 @@ export function CharacterChatWidget({ setElement, onSend }: { setElement: (eleme
     if (!element) return
     const bounds = element.getBoundingClientRect()
     chatDrag.current = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, left: bounds.left, top: bounds.top, moved: false }
+    void window.mochi.setMouseCapture(true)
     element.dataset.dragging = 'true'
     event.currentTarget.setPointerCapture(event.pointerId)
     void window.mochi.setCharacterHitRegion({ x: 0, y: 0, width: window.innerWidth, height: window.innerHeight })
@@ -100,6 +99,7 @@ export function CharacterChatWidget({ setElement, onSend }: { setElement: (eleme
     const element = root.current
     if (!drag || drag.pointerId !== event.pointerId || !element) return
     chatDrag.current = null
+    void window.mochi.setMouseCapture(false)
     element.dataset.dragging = 'false'
     const bounds = element.getBoundingClientRect()
     try { localStorage.setItem('mochi-character-chat-position', JSON.stringify({ x: bounds.left, y: bounds.top })) } catch { /* Position remains valid for this session. */ }
@@ -132,7 +132,7 @@ export function CharacterChatWidget({ setElement, onSend }: { setElement: (eleme
       <button className="chat-drag-handle" type="button" title="Drag chat box" aria-label="Drag chat box" onPointerDown={startChatDrag} onPointerMove={moveChatDrag} onPointerUp={endChatDrag} onPointerCancel={endChatDrag}>⋮</button>
       <button className={`mic-button${listening ? ' listening' : ''}`} type="button" title={listening ? 'Stop listening' : 'Speak to Mochi'} aria-label={listening ? 'Stop listening' : 'Speak to Mochi'} onClick={toggleListening}>{listening ? '●' : '🎙'}</button>
       <input ref={input} value={message} onChange={(event) => setMessage(event.target.value)} placeholder={listening ? 'Listening…' : 'Talk to Mochi…'} aria-label="Message Mochi" maxLength={2000} />
-      <button className={`voice-button${voiceEnabled ? ' enabled' : ''}`} type="button" title={voiceEnabled ? 'Turn spoken replies off' : 'Turn spoken replies on'} aria-label={voiceEnabled ? 'Turn spoken replies off' : 'Turn spoken replies on'} onClick={() => setVoiceEnabled((enabled) => !enabled)}>{voiceEnabled ? '🔊' : '🔈'}</button>
+      <button className={`voice-button${voiceEnabled ? ' enabled' : ''}`} type="button" title={voiceEnabled ? 'Turn spoken replies off' : 'Turn spoken replies on'} aria-label={voiceEnabled ? 'Turn spoken replies off' : 'Turn spoken replies on'} onClick={() => { const next = !voiceEnabled; setVoiceEnabled(next); void window.mochi.getVoiceSettings().then((settings) => window.mochi.setVoiceSettings({ ...settings, enabled: next })) }}>{voiceEnabled ? '🔊' : '🔈'}</button>
       <button className="send-button" type="submit" disabled={busy || !message.trim()}>{busy ? '…' : '➤'}</button>
     </form>
     {error && <div className="character-chat-error" role="status">{error}</div>}

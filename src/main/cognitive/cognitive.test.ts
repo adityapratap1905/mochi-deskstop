@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { CognitiveStore } from './CognitiveStore'
 import { DecisionEngine, EmotionEngine, ExperienceLearningEngine, InternalStateEngine, MotivationEngine } from './Engines'
 import { PermissionManager } from './PermissionManager'
-import { LocalAIProvider, GeminiProvider, IntelligenceRouter } from './Providers'
+import { GeminiProvider, IntelligenceRouter } from './Providers'
 import { defaultBrainSettings } from './types'
 
 const dirs: string[] = []
@@ -50,10 +50,11 @@ describe('cognitive core', () => {
     expect((await store.listMemories())[0]?.content).toBe('likes tea')
     await store.close()
   })
-  it('routes ordinary chat locally and detailed research to optional Gemini', () => {
-    const local = new LocalAIProvider('http://127.0.0.1:11434', 'qwen3:1.7b')
-    const router = new IntelligenceRouter(local, new GeminiProvider(undefined), () => true)
-    expect(router.classify('hey Mochi', 'conversation').provider).toBe('LOCAL')
-    expect(router.classify('compare these models and cite current research', 'conversation').provider).toBe('GEMINI')
+  it('routes every active inference task to Gemini and never falls back to Ollama', async () => {
+    const router = new IntelligenceRouter(new GeminiProvider(undefined))
+    expect(router.classify('hey Mochi', 'conversation').provider).toBe('GEMINI')
+    expect(router.classify('autonomous planning', 'cognitive').provider).toBe('GEMINI')
+    expect(router.metrics().fallbackCount).toBe(0)
+    await expect(router.generate({ task: 'cognitive', text: 'plan', memories: [], state: { mood: 50, energy: 50, curiosity: 50, socialDrive: 50, playfulness: 50, confidence: 50, frustration: 0, currentActivity: 'IDLE', lastInteractionAt: 0, lastAutonomousInteractionAt: 0, updatedAt: 0 } })).rejects.toThrow(/Gemini API key is not configured/)
   })
 })

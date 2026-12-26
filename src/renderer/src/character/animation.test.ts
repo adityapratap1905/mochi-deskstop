@@ -151,7 +151,8 @@ describe('Mixamo animation pipeline', () => {
     machine.request('JUMPING', 0.05)
     machine.update(0.1)
     expect(machine.state).toBe('JUMPING')
-    machine.update(1.6)
+    // JUMPING has a 2.1 second authored state duration; include the initial 0.1s tick.
+    machine.update(2.1)
     expect(machine.state).toBe('IDLE')
   })
 })

@@ -1,16 +1,15 @@
-import { randomUUID } from 'node:crypto'
+﻿import { randomUUID } from 'node:crypto'
 import type { BrowserWindow } from 'electron'
 import { CognitiveStore } from './CognitiveStore'
 import { DecisionEngine, EmotionEngine, GoalManager, InternalStateEngine, MotivationEngine, PlanningEngine, ReflectionEngine } from './Engines'
-import { GeminiProvider, IntelligenceRouter, LocalAIProvider, MockAIProvider } from './Providers'
+import { GeminiProvider, IntelligenceRouter } from './Providers'
 import { BehaviourScheduler } from './BehaviourScheduler'
 import { defaultBrainSettings, type BrainSettings, type CognitiveEvent, type CognitiveGoal, type MemoryRecord } from './types'
 
 export type RuntimeSnapshot = {
   state: Awaited<ReturnType<CognitiveStore['getState']>>; emotion: ReturnType<EmotionEngine['decay']>; drives: ReturnType<MotivationEngine['evaluate']>
   goals: CognitiveGoal[]; memories: MemoryRecord[]; settings: BrainSettings; provider: string; providerReason: string
-  providerAvailable: boolean; metrics: ReturnType<IntelligenceRouter['metrics']>; lastCycleAt: number; lastDecision: string; decisionReason: string; counts: Record<string, number>
-  mockEnabled: boolean
+  providerAvailable: boolean; providerModel: string; metrics: ReturnType<IntelligenceRouter['metrics']>; lastCycleAt: number; lastDecision: string; decisionReason: string; counts: Record<string, number>
 }
 
 export class CognitiveRuntime {
@@ -20,7 +19,7 @@ export class CognitiveRuntime {
   private readonly decisionEngine = new DecisionEngine()
   private readonly planner = new PlanningEngine()
   private readonly reflection = new ReflectionEngine()
-  private router!: Pick<IntelligenceRouter, 'classify' | 'generate' | 'metrics'>
+  private router!: IntelligenceRouter
   private provider = 'none'
   private providerReason = 'No task routed yet.'
   private lastCycleAt = 0
@@ -32,20 +31,18 @@ export class CognitiveRuntime {
   private readonly scheduler = new BehaviourScheduler(async () => this.handleEvent({ id: randomUUID(), type: 'AUTONOMOUS_CYCLE_DUE', at: Date.now(), payload: {} }))
   private abortController: AbortController | null = null
   private settings: BrainSettings = defaultBrainSettings
-  private mockEnabled = false
+  private gemini!: GeminiProvider
   private window: BrowserWindow | null = null
 
   constructor(private readonly store: CognitiveStore, private readonly getGeminiKey: () => string | undefined, private readonly onCharacterAction: (action: string) => void) { this.goalManager = new GoalManager(defaultBrainSettings.maxActiveGoals); this.configureRouter() }
   private configureRouter(): void {
-    if (this.mockEnabled) { const mock = new MockAIProvider(); this.router = { classify: () => ({ provider: 'LOCAL', reason: 'Mock provider enabled.' }), generate: async (context) => ({ result: await mock.generate(context), route: 'LOCAL', reason: 'Mock provider enabled.', latencyMs: 0 }), metrics: () => ({ geminiRequests: 0, geminiFailures: 0, fallbackCount: 0 }) }; return }
-    const local = new LocalAIProvider(this.settings.localEndpoint, this.settings.localModel)
-    const gemini = new GeminiProvider(this.getGeminiKey())
-    this.router = new IntelligenceRouter(local, gemini, () => this.settings.geminiEnabled)
+    this.gemini = new GeminiProvider(this.getGeminiKey(), process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite')
+    this.router = new IntelligenceRouter(this.gemini)
   }
   async start(window: BrowserWindow): Promise<void> {
     this.window = window
     const stored = await this.store.getSettings()
-    if (stored) this.settings = { ...defaultBrainSettings, ...stored, localModel: stored.localModel === 'qwen3:1.7b' || stored.localModel === 'qwen3.5:2b' ? defaultBrainSettings.localModel : stored.localModel }
+    if (stored) this.settings = { ...defaultBrainSettings, ...stored, geminiEnabled: true, localModel: stored.localModel === 'qwen3:1.7b' || stored.localModel === 'qwen3.5:2b' ? defaultBrainSettings.localModel : stored.localModel }
     if (stored?.minimumAutonomousCooldownMinutes === 45) this.settings.minimumAutonomousCooldownMinutes = defaultBrainSettings.minimumAutonomousCooldownMinutes
     this.nextAutonomousQuestionAt = Date.now() + this.randomQuestionDelay()
     this.configureRouter()
@@ -109,14 +106,12 @@ export class CognitiveRuntime {
 
   async snapshot(): Promise<RuntimeSnapshot> {
     const state = await this.store.getState(); const goals = this.goalManager.expire(await this.store.listGoals()); const memories = await this.store.listMemories()
-    const local = new LocalAIProvider(this.settings.localEndpoint, this.settings.localModel)
-    return { state, emotion: this.emotion.decay(), drives: this.motivation.evaluate(state), goals, memories, settings: { ...this.settings }, provider: this.provider, providerReason: this.providerReason, providerAvailable: await local.isAvailable(), metrics: this.router.metrics(), lastCycleAt: this.lastCycleAt, lastDecision: this.lastDecision, decisionReason: this.decisionReason, counts: { goals: goals.length, memories: memories.length, experiences: await this.store.count('experiences'), decisions: await this.store.count('decisions') }, mockEnabled: this.mockEnabled }
+    return { state, emotion: this.emotion.decay(), drives: this.motivation.evaluate(state), goals, memories, settings: { ...this.settings, geminiEnabled: true }, provider: this.provider, providerReason: this.providerReason, providerAvailable: await this.router.isAvailable(), providerModel: this.gemini.model, metrics: this.router.metrics(), lastCycleAt: this.lastCycleAt, lastDecision: this.lastDecision, decisionReason: this.decisionReason, counts: { goals: goals.length, memories: memories.length, experiences: await this.store.count('experiences'), decisions: await this.store.count('decisions') } }
   }
-  async configure(settings: Partial<BrainSettings>): Promise<void> { this.settings = { ...this.settings, ...settings, backgroundIntervalSeconds: Math.max(30, Math.min(3600, Math.round(settings.backgroundIntervalSeconds ?? this.settings.backgroundIntervalSeconds))), maxUnsolicitedPerDay: Math.max(0, Math.min(3, Math.round(settings.maxUnsolicitedPerDay ?? this.settings.maxUnsolicitedPerDay))) }; await this.store.setSettings(this.settings); this.configureRouter(); this.scheduler.start(this.settings.backgroundIntervalSeconds); this.emit('snapshot', await this.snapshot()) }
+  async configure(settings: Partial<BrainSettings>): Promise<void> { this.settings = { ...this.settings, ...settings, geminiEnabled: true, backgroundIntervalSeconds: Math.max(30, Math.min(3600, Math.round(settings.backgroundIntervalSeconds ?? this.settings.backgroundIntervalSeconds))), maxUnsolicitedPerDay: Math.max(0, Math.min(3, Math.round(settings.maxUnsolicitedPerDay ?? this.settings.maxUnsolicitedPerDay))) }; await this.store.setSettings(this.settings); this.configureRouter(); this.scheduler.start(this.settings.backgroundIntervalSeconds); this.emit('snapshot', await this.snapshot()) }
   async createMemory(input: { category: 'EPISODIC' | 'SEMANTIC'; content: string; tags?: string[] }): Promise<void> { const content = input.content.trim().slice(0, 1000); if (!content || /password|api[_ -]?key|secret|token\s*[:=]/i.test(content)) throw new Error('Memory is empty or appears to contain a secret.'); const duplicate = (await this.store.listMemories()).some((item) => item.content.toLowerCase() === content.toLowerCase()); if (duplicate) return; await this.store.saveMemory({ id: randomUUID(), category: input.category, content, tags: (input.tags ?? []).slice(0, 8).map((tag) => tag.slice(0, 32)), source: 'user-confirmed', confidence: 1, createdAt: Date.now(), expiresAt: input.category === 'EPISODIC' ? Date.now() + 180 * 86_400_000 : null }) }
   async deleteMemory(id: string): Promise<void> { await this.store.deleteMemory(id) }
   async completeGoal(id: string, status: 'COMPLETED' | 'CANCELLED' | 'FAILED'): Promise<void> { const goal = (await this.store.listGoals()).find((item) => item.id === id); if (!goal) throw new Error('Goal not found.'); await this.store.saveGoal(this.goalManager.setStatus(goal, status)); if (status === 'CANCELLED') return; const engine = new InternalStateEngine(await this.store.getState()); const event: CognitiveEvent = { id: randomUUID(), type: status === 'COMPLETED' ? 'GOAL_COMPLETED' : 'GOAL_FAILED', at: Date.now(), payload: { goalId: id } }; await this.store.setState(engine.apply(event)) }
-  async setMockEnabled(enabled: boolean): Promise<void> { this.mockEnabled = enabled; this.configureRouter(); this.emit('snapshot', await this.snapshot()) }
   private dailyCount(now: number): Promise<number> { const date = new Date(now); date.setHours(0, 0, 0, 0); return this.store.countUnsolicitedSince(date.getTime()) }
   private emit(channel: 'snapshot' | 'response', payload: unknown): void { if (this.window && !this.window.isDestroyed()) this.window.webContents.send(`mochi:brain:${channel}`, payload) }
   private randomQuestionDelay(): number { return (10 + Math.random() * 20) * 60_000 }

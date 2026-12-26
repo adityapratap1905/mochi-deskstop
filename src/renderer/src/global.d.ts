@@ -1,9 +1,11 @@
 export {}
 
 import type { BehaviourSettings, CharacterAction } from '../../shared/behaviourSettings'
-import type { CharacterHitRegion, DesktopLayout, DesktopPoint } from '../../shared/desktop'
+import type { CharacterHitRegion, CharacterHitRegions, CharacterHitShape, DesktopLayout, DesktopPoint } from '../../shared/desktop'
 import type { BrainSettings, MemoryRecord } from '../../main/cognitive/types'
 import type { RuntimeSnapshot } from '../../main/cognitive/CognitiveRuntime'
+import type { VoiceSettings } from '../../shared/voiceSettings'
+import type { ElevenLabsVoice } from '../../main/voice/ElevenLabsTTSProvider'
 
 declare global {
   interface Window {
@@ -12,16 +14,20 @@ declare global {
       hide: () => Promise<void>
       show: () => Promise<void>
       getBehaviourSettings: () => Promise<BehaviourSettings>
+      getVoiceSettings: () => Promise<VoiceSettings & { apiKeyConfigured: boolean }>
+      setVoiceSettings: (settings: VoiceSettings) => Promise<VoiceSettings>
+      listElevenLabsVoices: () => Promise<ElevenLabsVoice[]>
+      synthesizeSpeech: (text: string) => Promise<{ audioBase64: string; contentType: string }>
       getDesktopLayout: () => Promise<DesktopLayout>
       setCharacterPosition: (position: DesktopPoint) => Promise<boolean>
-      setCharacterHitRegion: (region: CharacterHitRegion) => Promise<boolean>
+      setCharacterHitRegion: (region: CharacterHitRegion | CharacterHitRegions | CharacterHitShape) => Promise<boolean>
+      setMouseCapture: (captured: boolean) => Promise<boolean>
       getBrainSnapshot: () => Promise<RuntimeSnapshot>
       sendBrainMessage: (text: string) => Promise<{ response: string; provider: string }>
       configureBrain: (settings: Partial<BrainSettings>) => Promise<void>
       createBrainMemory: (input: Pick<MemoryRecord, 'category' | 'content' | 'tags'>) => Promise<void>
       deleteBrainMemory: (id: string) => Promise<void>
       completeBrainGoal: (id: string, status: 'COMPLETED' | 'CANCELLED' | 'FAILED') => Promise<void>
-      setBrainMock: (enabled: boolean) => Promise<void>
       cycleBrain: () => Promise<{ decision: string; reason: string }>
       closeBrainDashboard: () => Promise<void>
       closeQuickChat: () => Promise<void>

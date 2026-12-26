@@ -5,6 +5,7 @@ import { defaultBehaviourSettings, type BehaviourSettings } from '../../shared/b
 import { CharacterInteractionController } from './character/CharacterInteractionController'
 import { CognitiveDashboard } from './cognitive/CognitiveDashboard'
 import { QuickChat } from './cognitive/QuickChat'
+import { speechQueue } from './voice/SpeechQueueManager'
 
 export default function App() {
   const view = new URLSearchParams(window.location.search).get('view')
@@ -27,13 +28,10 @@ export default function App() {
     const unsubscribeEmotion = window.mochi.onEmotionChanged((emotion) => interaction.onEmotionChanged(emotion))
     const unsubscribeResponse = window.mochi.onBrainResponse((response) => {
       setSpeech(response.text)
-      if (response.decision === 'INITIATE_CONVERSATION' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel()
-        const utterance = new SpeechSynthesisUtterance(response.text)
-        utterance.lang = 'hi-IN'
-        utterance.rate = 1.02
-        window.speechSynthesis.speak(utterance)
-      }
+      void window.mochi.getVoiceSettings().then((voice) => {
+        const userRequestedReply = response.decision === 'RESPOND_TO_USER'
+        if (voice.enabled && (userRequestedReply || voice.autoSpeak)) speechQueue.enqueue(response.text)
+      })
       if (speechTimer.current !== null) window.clearTimeout(speechTimer.current)
       speechTimer.current = window.setTimeout(() => setSpeech(''), 9000)
     })
@@ -52,5 +50,5 @@ export default function App() {
     speechTimer.current = window.setTimeout(() => setSpeech(''), 9000)
     return result.response
   }, [])
-  return <CharacterScene config={mochiCharacter} interaction={interaction} speech={speech} onSendMessage={sendCharacterMessage} />
+  return <CharacterScene config={mochiCharacter} interaction={interaction} speech={speech} chatEnabled onSendMessage={sendCharacterMessage} />
 }
